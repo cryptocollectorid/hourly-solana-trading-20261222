@@ -1,0 +1,11 @@
+{
+  "name": "hourly-solana-trading-20261222",
+  "version": "1.0.0",
+  "description": "Deterministic hourly Solana trading bot: anchored trend-following with winner concentration, for the make.fun bars-replay bounty.",
+  "type": "module",
+  "main": "main.ts",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18"
+  }
+}
