@@ -47,6 +47,13 @@ const MOMENTUM_LOOKBACK = 24;
 const MIN_ORDERS = 8;
 const WIDE_SLIPPAGE_BPS = 10_000;
 const TOPUP_SLIPPAGE_BPS = 500;
+// Anchor spends at most 98% of cash, leaving a small buffer for fees/slippage.
+const ANCHOR_CASH_NUM = 98n;
+const ANCHOR_CASH_DEN = 100n;
+// Top-ups smaller than 1% of equity are dust and not worth the fee.
+const TOPUP_MIN_NEED_DIVISOR = 100n;
+// Bars (since anchor) at which the minimum-trades safeguard is checked.
+const SAFEGUARD_BARS: readonly number[] = [42, 66];
 
 interface Series {
   closes: number[];
@@ -59,6 +66,11 @@ let anchorSeq = -1; // seq of the first tradable batch; bar offsets count from h
 let ordersSent = 0;
 
 function pushClose(symbol: string, close: number): Series {
+  // Guardrail: a malformed bar (non-finite or non-positive close) must not
+  // poison the EMA/peak state; ignore it and keep the last valid series.
+  if (!Number.isFinite(close) || close <= 0) {
+    return series.get(symbol) ?? { closes: [], ema: 0, peakClose: 0 };
+  }
   let s = series.get(symbol);
   if (s === undefined) {
     s = { closes: [], ema: close, peakClose: close };
@@ -115,7 +127,7 @@ await runBars({
       if (priced.length === 0) return [];
       anchorSeq = batch.seq;
       let slice = (ANCHOR_WEIGHT_BPS * state.equity) / BPS;
-      const evenShare = (state.cash * 98n) / (100n * BigInt(priced.length));
+      const evenShare = (state.cash * ANCHOR_CASH_NUM) / (ANCHOR_CASH_DEN * BigInt(priced.length));
       if (evenShare < slice) slice = evenShare;
       if (weightCap < slice) slice = weightCap;
       if (slice >= minNotional && slice > 0n) {
@@ -170,7 +182,7 @@ await runBars({
         if (orders.length >= caps.max_orders_per_bar) break;
         const held = state.positions.get(symbol)!;
         const need = target - state.value(symbol, held.qty);
-        if (need <= state.equity / 100n || budget <= 0n) continue; // skip dust top-ups
+        if (need <= state.equity / TOPUP_MIN_NEED_DIVISOR || budget <= 0n) continue; // skip dust top-ups
         const amount = need < budget ? need : budget;
         if (amount < minNotional) continue;
         orders.push({ side: 'buy', symbol, notional_quote_units: amount, max_slippage_bps: TOPUP_SLIPPAGE_BPS });
@@ -179,7 +191,7 @@ await runBars({
     }
 
     // 5. Minimum-trades safeguard for a flat window with no natural exits.
-    if ((t === 42 || t === 66) && ordersSent + orders.length < MIN_ORDERS) {
+    if (SAFEGUARD_BARS.includes(t) && ordersSent + orders.length < MIN_ORDERS) {
       let weakest: string | null = null;
       let weakestRet = Infinity;
       for (const symbol of state.positions.keys()) {
